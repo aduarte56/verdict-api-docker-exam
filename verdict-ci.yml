@@ -2,9 +2,9 @@ name: Build, test, scan, and publish
 
 # Triggers on every push to main. Each step acts as a gate:
 # if the build, tests, or security scan fail, nothing is published.
-#on:
- # push:
-  #  branches: [main]
+on:
+  push:
+    branches: [main]
 
 jobs:
   image:
@@ -14,47 +14,49 @@ jobs:
       packages: write  # Allows GITHUB_TOKEN to push images to GHCR
 
     steps:
-      - name: Recuperer le code
+      - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Construire l'image
-        run: docker build -t sillage-api:ci .
+      - name: Build Docker image
+        run: docker build -t verdict-api:ci .
 
-      # Les tests interrogent l'artefact reel a travers le reseau Docker, via
-      # le profile "test" de Compose. On construit l'image de test, on lance la
-      # stack, et on echoue si un test echoue.
-      - name: Lancer les tests a travers le reseau
+      # Integration tests query the built service over the Docker network
+      # using the Compose "test" profile, exiting with the test container's status.
+      - name: Run integration tests over Docker network
         run: |
           docker compose --profile test up \
             --build --abort-on-container-exit --exit-code-from tests
 
-      - name: Arreter la stack de test
+      - name: Tear down test stack
         if: always()
         run: docker compose --profile test down -v
 
-      # Barriere de securite : le scan echoue (et donc la chaine) si une
-      # vulnerabilite HIGH ou CRITICAL est trouvee.
-      - name: Scanner l'image avec Trivy
+      # Security gate with Trivy: saves the scan report and fails the pipeline if any
+      # HIGH or CRITICAL vulnerabilities are detected.
+      - name: Scan image with Trivy
         uses: aquasecurity/trivy-action@master
         with:
-          image-ref: sillage-api:ci
+          image-ref: verdict-api:ci
+          format: json
+          output: trivy-report.json
           severity: HIGH,CRITICAL
           exit-code: "1"
           ignore-unfixed: true
 
-      - name: Normaliser le namespace en minuscules
+    # Image publication settings. 
+      - name: Normalize repository owner to lowercase
         id: ns
         run: echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
 
-      - name: S'authentifier aupres de GHCR
+      - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Taguer et publier l'image
+      - name: Tag and push image to GHCR
         run: |
-          IMAGE=ghcr.io/${{ steps.ns.outputs.owner }}/sillage-api
-          docker tag sillage-api:ci "$IMAGE:1.0.0"
+          IMAGE=ghcr.io/${{ steps.ns.outputs.owner }}/verdict-api
+          docker tag verdict-api:ci "$IMAGE:1.0.0"
           docker push "$IMAGE:1.0.0"

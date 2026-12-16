@@ -9,7 +9,7 @@ compose*.yaml
 .github
 .pytest_cache
 .ruff_cache
-tests/
+#tests/
 scripts/
 build-prebuilt/
 *.md

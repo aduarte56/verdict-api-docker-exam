@@ -1,0 +1,52 @@
+# Verdict Development Stak
+# Sets the API and the vector base 
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.18.2
+    volumes:
+      - qdrant-storage:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  api:
+    build: .
+    ports:
+      - "${API_PORT}:8000"
+    environment:
+      QDRANT_URL: ${QDRANT_URL}
+    secrets:
+      -groq_api_key.txt 
+    volumes:
+      - hf-cache:/home/appuser/.cache/huggingface
+    depends_on:
+      qdrant:
+        condition: service_healthy
+
+  # Test container. Executes tests over the internal docker network.
+  tests:
+    build:
+      context: .
+      dockerfile: tests/Dockerfile
+    environment:
+      API_URL: http://api:8000
+    command: ["pytest", "tests/", "-v", "--junitxml=/reports/report.xml"]
+    volumes: 
+      -test-reports:/reports
+    depends_on:
+      api:
+        condition: service_healthy
+    profiles:
+      - test
+
+secrets:
+  groq_api_key:
+    file: ./groq_api_key.txt
+
+volumes:
+  qdrant-storage:
+  hf-cache:
+  test-reports:

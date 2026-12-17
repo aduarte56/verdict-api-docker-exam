@@ -17,3 +17,5 @@ groq_api_key.txt
 
 # Divers
 .DS_Store
+
+.tar

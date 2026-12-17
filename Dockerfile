@@ -5,6 +5,9 @@
 # contains UV and dependencies
 FROM python:3.12-slim AS build
 
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
 # Gets UV version 0.9.2
 COPY --from=ghcr.io/astral-sh/uv:0.9.2 /uv /bin/uv
 

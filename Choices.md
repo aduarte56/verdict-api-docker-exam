@@ -8,7 +8,8 @@ output: github_document
 ## 1. Base Image Selection
 
 - **API Runtime & Build (`python:3.12-slim`):**
-Chosen over full `python:3.12` images to keep the image footprint smaller and reduce installed packages while preserving glibc/binary compatibility for Python packages and native extensions. Alpine (`python:3.12-alpine`) was avoided for a beginner setup to prevent `musl` wheel compilation issues and slower builds.
+Chosen over full `python:3.12` images to keep the image footprint smaller and reduce installed packages while preserving glibc/binary compatibility for Python packages and native extensions.
+Alpine (`python:3.12-alpine`) was avoided for a beginner setup to prevent `musl` wheel compilation issues and slower builds.
 - **Dependency Installer (`ghcr.io/astral-sh/uv:0.9.2`):** 
 Copied into the `build` stage to install dependencies quickly and reproducibly from `uv.lock` without keeping `uv` in the runtime image.
 - **Runtime Healthcheck Utility (`curl`):** 

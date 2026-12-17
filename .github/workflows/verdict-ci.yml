@@ -26,6 +26,10 @@ jobs:
 
       # Integration tests query the built service over the Docker network
       # using the Compose "test" profile, exiting with the test container's status.
+      - name: Create .env for CI
+        run: |
+          printf '%s\n' "QDRANT_URL=http://qdrant:6333" > .env
+      
       - name: Run integration tests over Docker network
         run: |
           docker compose --profile test up \

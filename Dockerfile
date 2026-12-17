@@ -40,6 +40,7 @@ FROM python:3.12-slim AS final
 
 # getting CURL for HEALTHCHECK.
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 

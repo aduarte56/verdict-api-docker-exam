@@ -1,56 +1,71 @@
----
-title: "Arquitecture Decision Record -Verdict-api"
-output: github_document
----
+# Arquitecture Decision Record -Verdict-api
 
-# Architecture Decision Record 
+## 1. Base Images, Tooling & Build Phases
 
-## 1. Base Image Selection
+- **Multi-Stage Build (`build` vs.`final`):** The project is structured
+  across four logical build phases—separating the `build` stage from the
+  `final` runtime stage so build tools and intermediate steps stay out
+  of the final image. A `.dockerignore` file filters out unnecessary
+  local files (`.git`, `.venv`, `__pycache__`, secrets/env files,
+  tests/docs), and the stack pairs with `qdrant/qdrant:v1.18.2` pinned
+  for predictable vector DB behavior.
+  - **Phase 1 — Base & Tooling Setup:** Starts with `python:3.12-slim`,
+    which was chosen over full `python:3.12` and Alpine for a small
+    footprint with full Python compatibility. Applies then targeted
+    `apt-get` upgrades for the later Trivy tests to pass, and copies
+    `uv` (`ghcr.io/astral-sh/uv:0.9.2`) for fast lockfile installs
+    without keeping it in the final image.
+    - **Phase 2 — Dependency Installation:** Copies dependencies according
+    to `pyproject.toml` and `uv.lock`. Runs
+    `uv sync --frozen --no-install-project --no-dev` using
+    `UV_PYTHON_DOWNLOADS=never` and
+    `--mount=type=cache,target=/root/.cache/uv` in order to install
+    exact lockfile versions cached separately from app code.
+    - **Phase 3 — Application & Data Sync:** Copies `app/` and `data/` and
+    runs `uv sync --frozen --no-dev` so code or data changes reuses the
+    cached dependency step and does not install packages again.
+  - **Phase 4 — Runtime Image Assembly (`final`):** Starts from a fresh
+    `python:3.12-slim`, installs `curl` for the Healthcheck at
+    `http://localhost:8000/health`. Creates the `appuser` so that the
+    container does not have root privileges. Finally, it sets the cache
+    directory, copies the `/app` from `build` with
+    `--chown=appuser:appuser`, and runs `uvicorn` as `appuser`.
+    
+## 2. Storage Persistence Mapping and Rationales
 
-- **API Runtime & Build (`python:3.12-slim`):**
-Chosen over both the full `python:3.12` images and the Alpine (`python:3.12-alpine`) so that the image footprint was kept small, but we also had the full compatibility of Python dependencies needed for the project. 
+- **Vector database state (`qdrant-storage` → `/qdrant/storage`):**
+Uses a named volume to preserve Qdrant indexed vectors across container restarts instead of losing data inside an ephemeral container layer.
+- **Hugging Face cache (`hf-cache` + `HF_HOME` → `/home/appuser/.cache/huggingface`):**
+Uses a named volume to avoid re-downloading embedding models on every container start, paired with directory for `appuser` to prevent `Permission denied` errors.
+- **Test reports (`test-reports` → `/reports`):** 
+Uses a named volume so the `tests` container (`--profile test`, querying `http://api:8000` over the Compose network) can write reports to a mounted volume for retrieval.
+- **Non-secret runtime config (`.env` + Compose `environment:` → `API_PORT`, `QDRANT_URL`):** 
+Externalizes ports and service URLs without hardcoding environment-specific values in `compose.yaml`.
 
-- **Dependency Installer (`ghcr.io/astral-sh/uv:0.9.2`):** 
-Copied into the `build` stage to install dependencies quickly from `uv.lock` without keeping `uv` in the runtime image.
+`Compose --profile test down -v` cleans up the test stack
+and volumes after test execution so test runs start from a clean state.
 
-- **Runtime Healthcheck Utility (`curl`):** 
-Installed with `--no-install-recommends` in the `final` stage (with `/var/lib/apt/lists/*` cleaned up) so `HEALTHCHECK` can be done at `http://localhost:8000/health`.
+## 3. Secret Management Design
 
-- **Vector Database (`qdrant/qdrant:v1.18.2`):** 
-Pinned to an explicit version for predictable behavior.
+- **Application Secrets via Docker Secrets:** Sensitive
+  credentials for the stack are declared under
+  `secrets:` in `compose.yaml` and mounted into `api` via `secrets:`. They are not
+  passed as plain `environment:` variables, reducing
+  accidental exposure in `docker inspect`.
+- **Registry Authentication via Ephemeral `GITHUB_TOKEN`:** In GitHub
+  Actions, authentication to `ghcr.io` uses
+  `${{ secrets.GITHUB_TOKEN }}` with explicit least-privilege
+  `permissions:` (`contents: read`, `packages: write`). It does not store a long-lived Personal Access Token (PAT) in repository
+  secrets.
 
-## 2. Multi-Stage Caching Boundaries
+## 4. Vulnerability Scan Findings and Mitigations
 
-- **Build vs. Runtime Separation:** 
-The `build` stage installs dependencies and application code, while the `final` stage copies `/app` with `--chown=appuser:appuser` and runs under non-root `appuser` (`UID 1000`). Build tools and temporary build layers stay out of the final runtime image.
-- **Dependency-First Layer Ordering:** 
-`pyproject.toml` and `uv.lock` are copied and synced (`uv sync --frozen --no-install-project --no-dev`) before `app/` and `data/` are copied and synced (`uv sync --frozen --no-dev`). Changes to application code or data reuse the cached dependency layer instead of reinstalling packages.
-- **Deterministic Sync & Build Cache:** 
-Using `--frozen` enforces exact lockfile versions (`uv.lock`), `UV_PYTHON_DOWNLOADS=never` avoids unexpected interpreter downloads, and `--mount=type=cache,target=/root/.cache/uv` speeds up repeated builds while keeping cache artifacts out of image layers.
-- **Build Context Filtering (`.dockerignore`):** 
-Excludes unnecessary local files (such as `.git`, `.venv`, `__pycache__`, local secrets/env files, and test/doc files) so the Docker build context stays lean and avoids leaking local files into the image.
+- **CI Security Gate (`aquasecurity/trivy-action`):** Scans
+  `verdict-api:ci` for `HIGH` and `CRITICAL` vulnerabilities with
+  `ignore-unfixed: true` and `exit-code: "1"`, blocking publication to
+  `ghcr.io` if qualifying vulnerabilities are found. 
+- **Report Persistence:** Trivy writes `trivy-report.json`, and
+  `actions/upload-artifact@v6` runs with `if: always()` so the scan
+  report is preserved as a workflow artifact whether the scan passes or
+  fails.
 
-## 3. Storage Persistence Mapping and Rationales
-
-| Resource / Path | Mechanism | Mount Target | Rationale |
-| :--- | :--- | :--- | :--- |
-| Vector database state | Named volume (`qdrant-storage`) | `/qdrant/storage` | Preserves Qdrant collections and indexed vectors across container restarts instead of losing data inside an ephemeral container layer. |
-| Hugging Face cache | Named volume (`hf-cache`) + `HF_HOME` | `/home/appuser/.cache/huggingface` | Avoids re-downloading embedding models on every container start, paired with directory creation/ownership for `appuser` to prevent `Permission denied` errors. |
-| Test reports | Named volume (`test-reports`) | `/reports` | Allows the `tests` container (`--profile test`, querying `http://api:8000` over the Compose network) to write JUnit XML reports to a mounted volume for retrieval. |
-| Non-secret runtime config | `.env` + Compose `environment:` | `API_PORT`, `QDRANT_URL` | Externalizes ports and service URLs without hardcoding environment-specific values in `compose.yaml`. |
-
-In CI, `docker compose --profile test down -v` cleans up the test stack and volumes after test execution so test runs start from a clean state.
-
-## 4. Secret Management Design
-
-- **Application Secrets via Docker Secrets:** Sensitive credentials/secrets for the stack are declared under top-level `secrets:` in `compose.yaml` and mounted into `api` via `secrets:` rather than passed as plain `environment:` variables, reducing accidental exposure in `docker inspect`, process listings, or plain environment dumps.
-- **Registry Authentication via Ephemeral `GITHUB_TOKEN`:** In GitHub Actions, authentication to `ghcr.io` uses `${{ secrets.GITHUB_TOKEN }}` with explicit least-privilege `permissions:` (`contents: read`, `packages: write`) rather than storing a long-lived Personal Access Token (PAT) in repository secrets.
-
-## 5. Vulnerability Scan Findings and Mitigations
-
-- **CI Security Gate (`aquasecurity/trivy-action`):**
-Scans `verdict-api:ci` for `HIGH` and `CRITICAL` vulnerabilities with `ignore-unfixed: true` and `exit-code: "1"`, blocking publication to `ghcr.io` if qualifying vulnerabilities are found. (No pre-existing CVE findings are assumed prior to running the workflow; any findings reported by Trivy should be triaged by upgrading affected base/Python packages or pinning patched versions.)
-- **Report Persistence:** 
-Trivy writes `trivy-report.json`, and `actions/upload-artifact@v6` runs with `if: always()` so the scan report is preserved as a workflow artifact whether the scan passes or fails.
-- **Attack Surface Reduction:** 
-Combining a minimal `python:3.12-slim` runtime image, `--no-install-recommends`, non-root `appuser` execution, and `.dockerignore` limits both the number of packages that can contain vulnerabilities and the blast radius if a container process is compromised.
